@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useText } from '../preferences';
+import TexEnvironment from './TexEnvironment';
 import { themeOptions, themes, type Theme } from '../../@themes';
 import { basename } from '../path';
 import { labels, outline, searchPattern, textMatches, type MatchMode, type SourceLocation } from '../latex/documentTools';
@@ -176,6 +177,7 @@ export function Settings({ path, language, theme, onLanguage, onTheme }: {
         {themeOptions.map((id) => <option key={id} value={id}>{t(themes[id].zh, themes[id].en)}</option>)}
       </select>
     </label>
+    <TexEnvironment />
   </div>;
 }
 

@@ -4,7 +4,9 @@ import monaco from '../latex/monacoSetup';
 import type * as monacoNs from 'monaco-editor';
 import type { Diagnostic } from '../types';
 import type { TextEdit } from '../latex/documentTools';
+import { pointsToTabuCompatibility, tabuCompatibilityAdvice, tabuCompatibilityLabel } from '../latex/compatibility';
 import { setProjectCompletionPaths, type ReferenceKeys } from '../latex/completion';
+import { normalizeWinPath } from '../path';
 
 export interface EditorHandle {
   getPosition: () => { line: number; column: number };
@@ -82,6 +84,8 @@ const EditorPane = forwardRef<EditorHandle, Props>(({ filePath, content, onChang
   const positionCallback = useRef(onPositionChange);
   positionCallback.current = onPositionChange;
   const t = useText();
+  const tabuLabel = t(...tabuCompatibilityLabel);
+  const tabuAdvice = t(...tabuCompatibilityAdvice);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -211,18 +215,37 @@ const EditorPane = forwardRef<EditorHandle, Props>(({ filePath, content, onChang
     if (!editor) return;
     const model = editor.getModel();
     if (!model) return;
-    const markers = diagnostics
-      .filter((d) => d.file === filePath)
-      .map((d) => ({
+    const pathKey = normalizeWinPath(filePath).toLowerCase();
+    const annotatedLines = new Set<number>();
+    const hints: monacoNs.editor.IModelDeltaDecoration[] = [];
+    const markers = diagnostics.filter((d) => normalizeWinPath(d.file).toLowerCase() === pathKey).map((d) => {
+      const line = Math.min(model.getLineCount(), Math.max(1, d.line));
+      const end = model.getLineMaxColumn(line);
+      const explain = d.line === line && !annotatedLines.has(line) && pointsToTabuCompatibility(d);
+      if (explain) {
+        annotatedLines.add(line);
+        hints.push({
+          range: new monaco.Range(line, end, line, end),
+          options: {
+            showIfCollapsed: true,
+            hoverMessage: { value: tabuAdvice.replace(/\\/g, '\\\\') },
+            after: { content: '  ·  ' + tabuLabel, inlineClassName: 'latex-compatibility-hint', cursorStops: monaco.editor.InjectedTextCursorStops.None },
+          },
+        });
+      }
+      return {
         severity: d.severity === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
-        startLineNumber: Math.max(1, d.line),
+        startLineNumber: line,
         startColumn: 1,
-        endLineNumber: Math.max(1, d.line),
-        endColumn: 1000,
-        message: d.message,
-      }));
+        endLineNumber: line,
+        endColumn: end,
+        message: explain ? d.message + '\n\n' + tabuLabel + '\n' + tabuAdvice : d.message,
+      };
+    });
     monaco.editor.setModelMarkers(model, 'latex', markers);
-  }, [diagnostics, filePath]);
+    const decorations = editor.createDecorationsCollection(hints);
+    return () => decorations.clear();
+  }, [diagnostics, filePath, tabuLabel, tabuAdvice]);
 
   useImperativeHandle(ref, () => ({
     getPosition: () => {

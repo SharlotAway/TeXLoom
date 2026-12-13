@@ -21,6 +21,11 @@ export interface CompileResult {
   success: boolean;
   exitCode: number;
   timedOut?: boolean;
+  cancelled?: boolean;
+  busy?: boolean;
+  pdfExists?: boolean;
+  pdfUpdated?: boolean;
+  missingTools?: string[];
   output: string;
   log: string;
   logPath: string;
@@ -36,7 +41,17 @@ export interface CompileOptions {
   rootDir: string;
   buildDir: string;
   engine: string;
+  clean?: boolean;
+  force?: boolean;
 }
+
+export interface TexEnvironmentInfo {
+  bin: string;
+  tools: Record<'latexmk' | 'xelatex' | 'pdflatex' | 'lualatex' | 'synctex' | 'tlmgr', string | null>;
+  canInstall: boolean;
+}
+
+export type TexProgress = { phase: 'download'; received: number; total: number } | { phase: 'extract' | 'packages' };
 
 export interface SyncForwardResult {
   page: number;
@@ -109,6 +124,15 @@ export interface WindowApi {
   openPdfLink: (url: string) => Promise<void>;
   copyText: (text: string) => Promise<void>;
   compile: (opts: CompileOptions) => Promise<CompileResult>;
+  cancelCompile: () => Promise<void>;
+  openCompileLog: (reveal: boolean) => Promise<string>;
+  detectTex: (refresh?: boolean) => Promise<TexEnvironmentInfo>;
+  chooseTexBin: () => Promise<TexEnvironmentInfo>;
+  resetTexBin: () => Promise<TexEnvironmentInfo>;
+  installTinyTex: () => Promise<TexEnvironmentInfo>;
+  setTexMirror: (mirror: 'default' | 'tuna') => Promise<TexEnvironmentInfo>;
+  repairTexPackage: (filename: string, engine: string) => Promise<{ success: boolean; output: string }>;
+  onTexProgress: (cb: (progress: TexProgress) => void) => () => void;
   synctexForward: (opts: { pdfPath: string; line: number; column: number; inputFile: string }) => Promise<SyncForwardResult | null>;
   synctexInverse: (opts: { pdfPath: string; mainFile?: string; page: number; x: number; y: number }) => Promise<SyncInverseResult | null>;
   onFileChanged: (cb: (data: { event: string; path: string }) => void) => () => void;

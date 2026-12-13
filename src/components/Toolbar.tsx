@@ -19,6 +19,9 @@ export default function Toolbar({
   canSync,
   problemsOpen,
   onShowProblems,
+  onShowLog,
+  onStop,
+  onClean,
   children,
 }: {
   projectName: string;
@@ -36,6 +39,9 @@ export default function Toolbar({
   canSync: boolean;
   problemsOpen: boolean;
   onShowProblems: () => void;
+  onShowLog: () => void;
+  onStop: () => void;
+  onClean: () => void;
   children?: ReactNode;
 }) {
   const t = useText();
@@ -53,6 +59,11 @@ export default function Toolbar({
       <button className="tb-btn tb-primary" onClick={onCompile} title={t('编译 (Ctrl+Shift+B)', 'Compile (Ctrl+Shift+B)')} disabled={!currentFile || compiling}>
         {compiling ? t('⏳ 编译中…', '⏳ Compiling…') : t('▶ 编译', '▶ Compile')}
       </button>
+      {compiling
+        ? <button className="tb-btn" onClick={onStop}>{t('停止', 'Stop')}</button>
+        : <button className="tb-btn" disabled={!currentFile} onClick={onClean}
+            aria-label={t('清理构建缓存并重新编译', 'Clean build cache and recompile')}
+            title={t('清理构建缓存并重新编译', 'Clean build cache and recompile')}>{t('清理重编', 'Clean Build')}</button>}
       <button className="tb-btn" onClick={onSync} title={t('编辑器 → 预览（SyncTeX）', 'Editor → Preview (SyncTeX)')} disabled={!canSync}>
         ⇄ {t('同步', 'Sync')}
       </button>
@@ -72,6 +83,7 @@ export default function Toolbar({
       <div className="tb-spacer" />
 
       <div className="tb-status">
+        {lastResult && <button type="button" className="pane-btn" onClick={onShowLog}>{t('日志', 'Log')}</button>}
         {errCount > 0 && <button type="button" className="tb-badge tb-problems err" onClick={onShowProblems}
           title={t('显示问题', 'Show Problems')} aria-label={t(`显示问题（${errCount} 个错误）`, `Show Problems (${errCount} errors)`)}
           aria-expanded={problemsOpen} aria-controls="problems-panel">✖ {errCount}</button>}

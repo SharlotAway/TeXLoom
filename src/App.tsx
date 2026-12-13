@@ -5,8 +5,10 @@ import FileTree from './components/FileTree';
 import EditorPane, { type EditorHandle } from './components/EditorPane';
 import PreviewPane, { type PreviewHandle } from './components/PreviewPane';
 import ProblemsPanel from './components/ProblemsPanel';
+import CompileLog from './components/CompileLog';
+import TexEnvironment from './components/TexEnvironment';
 import type { CompileResult, EntryKind, ImageSource, Language, OpenMode, TreeNode } from './types';
-import { basename, projectRelativePath, resolveAgainst } from './path';
+import { basename, dirname, projectRelativePath, resolveAgainst } from './path';
 import { LanguageContext, readPreference, useText } from './preferences';
 import { resolveTheme, type Theme } from '../@themes';
 import { applyMonacoTheme } from '../@themes/monaco';
@@ -137,11 +139,18 @@ export default function App() {
   const [leftWidth, setLeftWidth] = useState(260);
   const [rightWidth, setRightWidth] = useState(560);
   const [showProblems, setShowProblems] = useState(false);
+  const [buildTab, setBuildTab] = useState<'problems' | 'log'>('problems');
+  const [partialPdf, setPartialPdf] = useState(false);
+  const [repairOutput, setRepairOutput] = useState<string | null>(null);
+  const [repairing, setRepairing] = useState(false);
+  const [hasTlmgr, setHasTlmgr] = useState(false);
+  const compileActive = useRef(false);
+  const pendingBuild = useRef<{ project: string; clean: boolean; force: boolean } | null>(null);
   const [mainFile, setMainFile] = useState<string | null>(null);
   const [sourceJump, setSourceJump] = useState<{ file: string; line: number; column: number } | null>(null);
   const [dropRow, setDropRow] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
-  const [panel, setPanel] = useState<{ kind: 'search' | 'settings' | 'history' | 'words' | 'symbol' | 'project' | 'url'; path?: string } | null>(null);
+  const [panel, setPanel] = useState<{ kind: 'search' | 'settings' | 'tex-setup' | 'history' | 'words' | 'symbol' | 'project' | 'url'; path?: string } | null>(null);
   const [assetPreview, setAssetPreview] = useState<
     { kind: 'image'; path: string; url: string } | { kind: 'pdf'; path: string; bytes: ArrayBuffer } | null
   >(null);
@@ -275,32 +284,61 @@ export default function App() {
     finally { if (saveInProgress.current === operation) saveInProgress.current = null; }
   }, [loadDiskContent, t]);
 
-  const runCompile = useCallback(async () => {
+  const runCompile = useCallback(async (clean = false, force = false) => {
     const r = rootRef.current;
-    if (!r) return;
     const main = mainFile;
-    if (!main) return;
-    if (dirtyRef.current) await saveCurrent();
-    if (rootRef.current !== r) return;
-    setCompiling(true);
+    if (!r || !main) return;
+    if (compileActive.current) {
+      const queued = pendingBuild.current;
+      pendingBuild.current = { project: r, clean: clean || (queued?.project === r && queued.clean), force: force || (queued?.project === r && queued.force) };
+      return;
+    }
+    compileActive.current = true;
     try {
-      const buildDir = `${r}\\.build`;
-      const result = await window.api.compile({ mainFile: main, rootDir: r, buildDir, engine });
+      if (dirtyRef.current) await saveCurrent();
       if (rootRef.current !== r) return;
+      setCompiling(true);
+      setNotice('');
+      const buildDir = `${r}\\.build`;
+      const result = await window.api.compile({ mainFile: main, rootDir: r, buildDir, engine, ...(clean ? { clean } : {}), ...(force ? { force } : {}) });
+      if (rootRef.current !== r) return;
+      if (result.busy) {
+        setNotice(t('该项目正在编译，或 TeX 环境正在更新。', 'This project is building or the TeX environment is being updated.'));
+        return;
+      }
       setLastResult(result);
-      if (result.diagnostics.some((d) => d.severity === 'error')) setShowProblems(true);
-      if (result.pdfPath) {
+      setPartialPdf(false);
+      if (result.cancelled) return;
+      if (result.missingTools?.length) {
+        setPanel({ kind: 'tex-setup' });
+        return;
+      }
+      if (result.diagnostics.some((d) => d.severity === 'error')) {
+        setBuildTab('problems');
+        setShowProblems(true);
+      } else if (result.error || result.timedOut) {
+        setBuildTab('log');
+        setShowProblems(true);
+      }
+      if (result.pdfPath && (result.success || (result.pdfUpdated ?? result.pdfExists ?? true))) {
         try {
           const bytes = await window.api.readBinary(result.pdfPath);
-          if (rootRef.current === r) setPreview({ bytes, pdfPath: result.pdfPath, mainFile: main });
+          if (rootRef.current === r) {
+            setPreview({ bytes, pdfPath: result.pdfPath, mainFile: main });
+            setPartialPdf(!result.success);
+          }
         } catch {
           /* ignore */
         }
       }
     } finally {
+      compileActive.current = false;
       setCompiling(false);
+      const queued = pendingBuild.current;
+      pendingBuild.current = null;
+      if (queued?.project === rootRef.current) void compileRef.current(queued.clean, queued.force).catch(reportError);
     }
-  }, [mainFile, engine, saveCurrent]);
+  }, [mainFile, engine, saveCurrent, t, reportError]);
 
   const saveRef = useRef(saveCurrent);
   saveRef.current = saveCurrent;
@@ -383,6 +421,8 @@ export default function App() {
       setDirty(false);
       setFileConflict(null);
       setLastResult(null);
+    setRepairOutput(null);
+    setPartialPdf(false);
       setPreview(null);
       closeAssetPreview();
       const files = res ? filesIn(res.tree).filter((file) => file.editable) : [];
@@ -789,7 +829,7 @@ export default function App() {
         e.preventDefault();
         const file = currentFileRef.current;
         if (e.repeat || !file) return;
-        if (file.endsWith('.tex')) {
+        if (file.endsWith('.tex') && !compileActive.current) {
           // Compilation saves pending changes to the TeX source first.
           void compileRef.current().catch(reportError);
         } else {
@@ -884,6 +924,38 @@ export default function App() {
   const errCount = diagnostics.filter((d) => d.severity === 'error').length;
   const warnCount = diagnostics.filter((d) => d.severity === 'warning').length;
 
+  useEffect(() => {
+    if (!showProblems || !lastResult?.diagnostics.length) return;
+    let active = true;
+    const engine = lastResult.engine;
+    void window.api.detectTex?.().then(({ tools }) => {
+      const compiler = engine === 'xelatex' || engine === 'pdflatex' || engine === 'lualatex' ? tools[engine] : null;
+      if (active) setHasTlmgr(Boolean(tools.tlmgr && compiler && samePath(dirname(tools.tlmgr), dirname(compiler))));
+    }).catch(reportError);
+    return () => { active = false; };
+  }, [showProblems, lastResult, reportError]);
+
+  function openBuildTab(tab: 'problems' | 'log') {
+    setBuildTab(tab);
+    setShowProblems(true);
+  }
+
+  async function repairPackage(filename: string) {
+    if (repairing || compileActive.current || !lastResult?.engine) return;
+    const project = rootRef.current;
+    setRepairing(true);
+    try {
+      const result = await window.api.repairTexPackage(filename, lastResult.engine);
+      if (rootRef.current !== project) return;
+      setRepairOutput(result.output || t('未能匹配到唯一的宏包。', 'No unique package match was found.'));
+      openBuildTab('log');
+      // The package was installed outside the project. Force latexmk past its cached failed run.
+      if (result.success) await runCompile(false, true);
+      else setNotice(t('未能安装缺失宏包，请查看日志。', 'The missing package could not be installed. See the log.'));
+    } catch (error) { reportError(error); }
+    finally { setRepairing(false); }
+  }
+
   return (
     <LanguageContext.Provider value={language}>
     <div className="app" onDragOverCapture={handleDragOver} onDropCapture={handleDrop} onDragLeave={(event) => {
@@ -909,7 +981,13 @@ export default function App() {
         onSync={doSync}
         canSync={!!preview && !assetPreview}
         problemsOpen={showProblems}
-        onShowProblems={() => setShowProblems(true)}
+        onShowProblems={() => openBuildTab('problems')}
+        onShowLog={() => openBuildTab('log')}
+        onStop={() => {
+          pendingBuild.current = null;
+          void window.api.cancelCompile().catch(reportError);
+        }}
+        onClean={() => void runCompile(true).catch(reportError)}
       >
         <WorkbenchMenus editor={!!currentFile} project={!!root} onInsert={editInsert} onFormat={editFormat}
           onSearch={() => showPanel('search')} onSettings={() => showPanel('settings')} onHistory={() => showPanel('history')} />
@@ -1020,16 +1098,19 @@ export default function App() {
       {showProblems && (
         <div className="problems-panel" id="problems-panel">
           <div className="problems-header">
-            <span>
-              {t(`问题（${errCount} 错误 · ${warnCount} 警告）`, `Problems (${errCount} errors · ${warnCount} warnings)`)}
-            </span>
-            <button className="problems-close" onClick={() => setShowProblems(false)}>
+            <div className="build-tabs" role="group" aria-label={t('构建面板', 'Build panel')}>
+              <button className="pane-btn" aria-pressed={buildTab === 'problems'} onClick={() => setBuildTab('problems')}>{t('问题', 'Problems')}</button>
+              <button className="pane-btn" aria-pressed={buildTab === 'log'} onClick={() => setBuildTab('log')}>{t('编译日志', 'Compile Log')}</button>
+            </div>
+            <button className="problems-close" aria-label={t('关闭构建面板', 'Close build panel')} onClick={() => setShowProblems(false)}>
               ✕
             </button>
           </div>
-          <ProblemsPanel root={root} diagnostics={diagnostics} onJump={(diagnostic) => {
+          {buildTab === 'log' ? <CompileLog result={lastResult} repairOutput={repairOutput} /> :
+          <ProblemsPanel root={root} diagnostics={diagnostics} repairing={repairing || compiling}
+            onRepair={hasTlmgr ? (file) => void repairPackage(file) : undefined} onJump={(diagnostic) => {
             if (diagnostic.file) void jumpToSource(diagnostic.file, diagnostic.line || 1, 1);
-          }} />
+          }} />}
         </div>
       )}
 
@@ -1037,6 +1118,9 @@ export default function App() {
         <span className="status-left">
           {compiling
             ? t('⏳ 编译中…', '⏳ Compiling…')
+            : lastResult?.cancelled ? t('编译已取消', 'Build cancelled')
+            : partialPdf ? t('编译有错误（已显示生成的 PDF）', 'Build reported errors (generated PDF shown)')
+            : lastResult?.timedOut ? t('编译超时', 'Build timed out')
             : lastResult?.success
               ? t(`✓ 已编译（${lastResult.engine}）`, `✓ Compiled (${lastResult.engine})`)
               : lastResult
@@ -1048,7 +1132,7 @@ export default function App() {
           {errCount > 0 && <span className="sb err">✖ {errCount} {t('错误', 'errors')}</span>}
           {warnCount > 0 && <span className="sb warn">⚠ {warnCount} {t('警告', 'warnings')}</span>}
           {!showProblems && (errCount > 0 || warnCount > 0) && (
-            <button className="status-toggle" onClick={() => setShowProblems(true)}>
+            <button className="status-toggle" onClick={() => openBuildTab('problems')}>
               {t('显示问题', 'Show Problems')}
             </button>
           )}
@@ -1084,6 +1168,9 @@ export default function App() {
       </Panel>}
       {panel?.kind === 'settings' && <Panel title={t('设置', 'Settings')} onClose={closePanel}>
         <Settings path={panel.path} language={language} theme={theme} onLanguage={setLanguage} onTheme={setTheme} />
+      </Panel>}
+      {panel?.kind === 'tex-setup' && <Panel title={t('配置 LaTeX 编译环境', 'Set up LaTeX compilation')} onClose={closePanel}>
+        <TexEnvironment missing={lastResult?.missingTools} />
       </Panel>}
       {panel?.kind === 'search' && <Panel title={t('搜索项目', 'Search Project')} onClose={closePanel}>
         <ProjectSearch files={allFiles} folder={searchFolder} currentFile={currentFile} content={content}

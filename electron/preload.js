@@ -47,6 +47,19 @@ contextBridge.exposeInMainWorld('api', {
   openPdfLink: (url) => ipcRenderer.invoke('shell:openPdfLink', url),
   copyText: (text) => ipcRenderer.invoke('clipboard:writeText', text),
   compile: (opts) => ipcRenderer.invoke('compile', opts),
+  cancelCompile: () => ipcRenderer.invoke('compile:cancel'),
+  openCompileLog: (reveal) => ipcRenderer.invoke('compile:open-log', reveal),
+  detectTex: (refresh) => ipcRenderer.invoke('tex:detect', refresh),
+  chooseTexBin: () => ipcRenderer.invoke('tex:choose-bin'),
+  resetTexBin: () => ipcRenderer.invoke('tex:reset-bin'),
+  installTinyTex: () => ipcRenderer.invoke('tex:install'),
+  setTexMirror: (mirror) => ipcRenderer.invoke('tex:mirror', mirror),
+  repairTexPackage: (filename, engine) => ipcRenderer.invoke('tex:repair', filename, engine),
+  onTexProgress: (cb) => {
+    const listener = (_event, progress) => cb(progress);
+    ipcRenderer.on('tex:progress', listener);
+    return () => ipcRenderer.removeListener('tex:progress', listener);
+  },
   synctexForward: (opts) => ipcRenderer.invoke('synctex:forward', opts),
   synctexInverse: (opts) => ipcRenderer.invoke('synctex:inverse', opts),
   onFileChanged: (cb) => {

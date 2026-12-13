@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const chokidar = require('chokidar');
-const { compile } = require('./compiler');
+const { compile, cleanBuildCache } = require('./compiler');
+const { registerTexEnvironment } = require('./tex-environment');
 const { synctexForward, synctexInverse } = require('./synctex');
 const { registerProjectTools } = require('./project-tools');
 const { findUpdate } = require('./update-check');
@@ -34,6 +35,7 @@ if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
 }
 
 const windows = new Map();
+const activeBuilds = new Set();
 const windowFocusOrder = new Set();
 let recentProjects = [];
 let recentWrite = Promise.resolve();
@@ -221,6 +223,7 @@ async function openProject(state, root, mode = 'current') {
   } else {
     await stopWatcher(state);
     if (state.window.isDestroyed()) return null;
+    if (state.root !== root) state.build?.abort();
     state.root = root;
     startWatcher(state, root);
   }
@@ -308,6 +311,7 @@ function createWindow(root = null) {
   if (process.platform === 'win32') window.setMenuBarVisibility(false);
   if (root) startWatcher(state, root);
   window.on('closed', () => {
+    state.build?.abort();
     windowFocusOrder.delete(window);
     windows.delete(id);
     void stopWatcher(state);
@@ -382,6 +386,11 @@ async function showExportResult(window, target, isPdf = false) {
 }
 
 function registerIpc() {
+  const texBusy = registerTexEnvironment({ ipcMain, dialog, net, send, translate,
+    getWindow: (event) => projectWindow(event).window,
+    config: path.join(app.getPath('userData'), 'tex-environment.json'),
+    canModify: () => activeBuilds.size === 0,
+  });
   registerProjectTools({
     getRoot: (event) => projectWindow(event).root,
     getWindow: (event) => projectWindow(event).window,
@@ -392,6 +401,7 @@ function registerIpc() {
   ipcMain.handle('workspace:open', (event, root) => openProject(projectWindow(event), root));
   ipcMain.handle('workspace:close', async (event) => {
     const state = projectWindow(event);
+    state.build?.abort();
     state.root = null;
     await stopWatcher(state);
   });
@@ -537,16 +547,44 @@ function registerIpc() {
   });
   ipcMain.handle('clipboard:writeText', (_event, text) => clipboard.writeText(text));
 
+  ipcMain.handle('compile:cancel', (event) => projectWindow(event).build?.abort());
+  ipcMain.handle('compile:open-log', async (event, reveal) => {
+    const state = projectWindow(event);
+    const file = state.lastLog?.root === state.root ? state.lastLog.file : null;
+    if (!file || !(await fsp.stat(file).catch(() => null))?.isFile()) {
+      return translate('未找到本次编译的 .log 文件。', 'No .log file was found for this build.');
+    }
+    if (reveal) shell.showItemInFolder(file);
+    else return shell.openPath(file);
+    return '';
+  });
   ipcMain.handle('compile', async (event, opts) => {
-    const { window } = projectWindow(event);
+    const state = projectWindow(event);
+    const { window, root } = state;
+    const buildFailure = (error) => ({ success: false, exitCode: -1, output: '', log: '', diagnostics: [], error });
+    if (!root || typeof opts?.rootDir !== 'string' || path.relative(root, opts.rootDir) !== '') return buildFailure(translate('当前项目已更改。', 'The active project changed.'));
+    const realRoot = fs.realpathSync(root);
+    const key = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+    if (state.build || activeBuilds.has(key) || texBusy()) return { ...buildFailure(null), busy: true };
+    const controller = new AbortController();
+    state.build = controller;
+    activeBuilds.add(key);
     send(window, 'compile:progress', { phase: 'started', mainFile: opts.mainFile });
     let result;
     try {
-      result = await compile(opts);
+      if (opts.clean && !(await cleanBuildCache(root, opts.buildDir, controller.signal))) {
+        throw new Error(translate('清理仅支持当前项目内真实的 .build 目录。', 'Only the current project’s real .build directory can be cleaned.'));
+      }
+      result = controller.signal.aborted ? buildFailure(null) : await compile(opts, controller.signal);
+      if (state.root === root) state.lastLog = result.logPath ? { root, file: result.logPath } : null;
     } catch (e) {
-      result = { success: false, exitCode: -1, output: '', log: '', diagnostics: [], error: String(e && e.message ? e.message : e) };
+      result = buildFailure(String(e?.message ?? e));
+    } finally {
+      state.build = null;
+      activeBuilds.delete(key);
     }
-    send(window, 'compile:progress', { phase: 'done', mainFile: opts.mainFile, success: result.success });
+    if (controller.signal.aborted) result = { ...result, success: false, cancelled: true, diagnostics: [] };
+    send(window, 'compile:progress', { phase: 'done', mainFile: opts.mainFile, success: result.success, cancelled: result.cancelled });
     return result;
   });
 

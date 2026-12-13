@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const fsp = require('fs/promises');
-const { findTool, runProcess } = require('./tex-tools');
+const { detectTexTools, runProcess, texEnvironment } = require('./tex-tools');
 
 function detectEngine(mainFile) {
   let content = '';
@@ -45,6 +45,16 @@ function parseLog(log, mainFile) {
   const seen = new Set();
   const files = [];
   const sourceFile = /\.(?:tex|ltx|sty|cls|def|cfg|clo|fd)$/i;
+  const locatedError = /^(.+?):(\d+):\s*(\S.*)$/;
+  const warningLine = /^\s*(?:(?:LaTeX|Class|Package)(?:\s+[^\s:]+)?\s+Warning:|(?:Overfull|Underfull)\s+\\[hv]box\b)/;
+  const errorContext = (index) => {
+    const detail = [];
+    for (const line of lines.slice(index + 1, index + 7)) {
+      if (!line.trim() || locatedError.test(line) || warningLine.test(line) || /^\s*[!()]|^\s*\[\d/.test(line)) break;
+      detail.push(line);
+    }
+    return detail;
+  };
   const add = (severity, file, line, message, raw) => {
     const key = JSON.stringify([severity, file.toLowerCase(), line, message]);
     if (seen.has(key)) return;
@@ -55,9 +65,9 @@ function parseLog(log, mainFile) {
     const raw = lines[index];
     const file = files.findLast((input) => sourceFile.test(input)) ?? mainFile;
     // file:line: error (produced by -file-line-error)
-    const located = raw.match(/^(.+?):(\d+):\s*(\S.*)$/);
+    const located = raw.match(locatedError);
     if (located && (sourceFile.test(located[1].replace(/"$/, '')) || /error|undefined|missing|runaway|emergency|capacity|fatal|not found/i.test(located[3]))) {
-      add('error', resolveFile(located[1], mainFile), Number(located[2]), located[3].trim(), raw);
+      add('error', resolveFile(located[1], mainFile), Number(located[2]), located[3].trim(), [raw, ...errorContext(index)].join('\n'));
       continue;
     }
     // traditional "! message" errors (fallback)
@@ -96,11 +106,27 @@ function parseLog(log, mainFile) {
   return diags;
 }
 
-async function compile({ mainFile, rootDir, buildDir, engine }) {
-  const latexmk = findTool('latexmk');
-  const effEngine = detectEngine(mainFile) || engine || 'xelatex';
+async function cleanBuildCache(root, buildDir, signal) {
+  const expected = path.join(root, '.build');
+  if (path.relative(expected, buildDir) !== '') return false;
+  const build = path.join(await fsp.realpath(root), '.build');
+  const info = await fsp.lstat(build).catch((error) => { if (error.code !== 'ENOENT') throw error; return null; });
+  if (info && (!info.isDirectory() || info.isSymbolicLink() || path.relative(build, await fsp.realpath(build)) !== '')) return false;
+  if (info && !signal?.aborted) await fsp.rm(build, { recursive: true });
+  return true;
+}
+
+async function compile({ mainFile, rootDir, buildDir, engine, force }, signal) {
+  const effEngine = detectEngine(mainFile) || (['xelatex', 'pdflatex', 'lualatex'].includes(engine) ? engine : 'xelatex');
+  const tools = detectTexTools();
+  const missingTools = ['latexmk', effEngine].filter((name) => !tools[name]);
+  if (missingTools.length) return { success: false, exitCode: -1, engine: effEngine, missingTools, log: '', output: '', diagnostics: [], error: null };
   await fsp.mkdir(buildDir, { recursive: true });
   const base = path.basename(mainFile, path.extname(mainFile));
+  const logPath = path.join(buildDir, base + '.log');
+  const pdfPath = path.join(buildDir, base + '.pdf');
+  const synctexPath = path.join(buildDir, base + '.synctex.gz');
+  const before = await fsp.stat(pdfPath, { bigint: true }).catch(() => null);
   const args = [
     '-pdf',
     '-' + effEngine,
@@ -108,36 +134,40 @@ async function compile({ mainFile, rootDir, buildDir, engine }) {
     '-interaction=nonstopmode',
     '-file-line-error',
     '-f',
+    ...(force ? ['-g'] : []),
     '-outdir=' + buildDir,
     '-cd',
     mainFile,
   ];
-  const res = await runProcess(latexmk, args, {
+  const res = await runProcess(tools.latexmk, args, {
     cwd: rootDir,
     timeout: 240000,
+    signal,
     // Keep TeX's input paths and source locations intact in the log.
-    env: { ...process.env, max_print_line: '4096' },
+    env: { ...texEnvironment(tools[effEngine], tools.latexmk), max_print_line: '4096' },
   });
-  const logPath = path.join(buildDir, base + '.log');
-  const pdfPath = path.join(buildDir, base + '.pdf');
-  const synctexPath = path.join(buildDir, base + '.synctex.gz');
   let log = '';
   try { log = await fsp.readFile(logPath, 'utf8'); } catch {}
-  const pdfExists = fs.existsSync(pdfPath);
-  const diagnostics = parseLog(log, mainFile);
+  const after = await fsp.stat(pdfPath, { bigint: true }).catch(() => null);
+  const pdfExists = Boolean(after?.isFile() && after.size);
+  const pdfUpdated = pdfExists && (!before || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || before.size !== after.size || before.ino !== after.ino);
+  const cancelled = res.cancelled || Boolean(signal?.aborted);
   return {
-    success: res.code === 0 && pdfExists,
+    success: !cancelled && res.code === 0 && pdfExists,
     exitCode: res.code,
     timedOut: res.timedOut,
+    cancelled,
+    pdfExists,
+    pdfUpdated,
     output: (res.stdout || '') + '\n' + (res.stderr || ''),
     log,
     logPath,
     pdfPath,
     synctexPath,
-    diagnostics,
+    diagnostics: cancelled ? [] : parseLog(log, mainFile),
     engine: effEngine,
     error: res.error || null,
   };
 }
 
-module.exports = { compile, detectEngine, parseLog };
+module.exports = { compile, detectEngine, parseLog, cleanBuildCache };

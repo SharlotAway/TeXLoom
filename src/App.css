@@ -716,18 +716,47 @@ body,
 }
 .problem-row {
   display: flex;
+  width: 100%;
   align-items: center;
   gap: 8px;
   padding: 4px 12px;
   cursor: pointer;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
 }
+.problem-entry { display: flex; flex-wrap: wrap; align-items: center; border-bottom: 1px solid var(--border); }
+.problem-entry:has(.problem-detail, .problem-repair) .problem-row { flex: 1 1 70%; min-width: 0; }
+.problem-detail, .problem-repair { margin-inline: 8px; }
+.problem-detail[open] { flex-basis: 100%; order: 1; padding: 0 4px 4px; }
+.problem-detail summary { cursor: pointer; color: var(--fg-muted); }
+.latex-compatibility-hint { color: var(--warn); }
+.problem-detail pre { margin: 4px 0 0; padding: 6px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.problem-loc { max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.build-tabs, .build-controls { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: 5px 8px; }
+.problems-panel .build-controls { padding: 3px 8px; border-bottom: 1px solid var(--border); }
+.build-controls label { display: flex; align-items: center; gap: 5px; }
+.build-controls .pane-btn, .tex-settings .pane-btn { border-color: var(--border); }
+.build-controls .pane-btn[aria-pressed=true], .build-tabs .pane-btn[aria-pressed=true] { background: var(--bg4); border-color: var(--accent); }
+.build-controls input[type=search], .build-controls select {
+  min-width: 0; padding: 2px 5px; border: 1px solid var(--border); border-radius: 3px;
+  background: var(--bg); color: var(--fg); font: inherit;
+}
+.compile-log { flex: 1; min-height: 0; margin: 0; padding: 5px 10px; overflow: auto; background: var(--bg); color: var(--fg); }
+.tex-settings { padding-top: 8px; border-top: 1px solid var(--border); }
+.tex-settings h3, .tex-settings p { margin: 6px 0; overflow-wrap: anywhere; }
+.tex-tool-paths { margin: 8px 0; }
+.tex-tool-paths > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; margin-block: 2px; }
+.tex-tool-paths dd { margin: 0; overflow-wrap: anywhere; color: var(--fg-muted); }
+.workbench-panel .tex-settings .tex-progress { display: grid; margin-top: 8px; }
+.tex-progress progress { width: 100%; accent-color: var(--accent); }
 .problem-row:hover {
   background: var(--bg3);
 }
 .problem-sev {
   flex: none;
-  width: 16px;
   text-align: center;
 }
 .problem-sev.error {
